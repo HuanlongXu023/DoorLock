@@ -1,0 +1,510 @@
+#include "./BSP/RC522/rc522.h"
+#include "./SYSTEM/delay/delay.h"
+
+
+void rc522_init(void)
+{
+    /* IO初始化 */
+    GPIO_InitTypeDef rc522_gpio_init_struct = {0};
+
+    rc522_gpio_init_struct.Pin = RC522_SDA_PIN;
+    rc522_gpio_init_struct.Mode = GPIO_MODE_OUTPUT_PP;
+    rc522_gpio_init_struct.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(RC522_SDA_PORT, &rc522_gpio_init_struct);
+
+    rc522_gpio_init_struct.Pin = RC522_SCK_PIN;
+    HAL_GPIO_Init(RC522_SCK_PORT, &rc522_gpio_init_struct);
+
+    rc522_gpio_init_struct.Pin = RC522_MOSI_PIN;
+    HAL_GPIO_Init(RC522_MOSI_PORT, &rc522_gpio_init_struct);
+
+    rc522_gpio_init_struct.Pin = RC522_RST_PIN;
+    HAL_GPIO_Init(RC522_RST_PORT, &rc522_gpio_init_struct);
+
+    rc522_gpio_init_struct.Pin = RC522_MISO_PIN;
+    rc522_gpio_init_struct.Mode = GPIO_MODE_INPUT;
+    rc522_gpio_init_struct.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(RC522_MISO_PORT, &rc522_gpio_init_struct);
+}
+
+uint8_t read_rc522(uint8_t address)
+{
+    uint8_t i, ucAddr;
+    uint8_t ucResult=0;
+
+    RC522_SCK(0);
+    RC522_DELAY();
+    RC522_SDA(0);
+    RC522_DELAY();
+
+    ucAddr = ((address<<1)&0x7E)|0x80;
+
+    for(i=8; i>0; i--)
+    {
+        if(ucAddr&0x80)
+        {
+            RC522_MOSI(1);
+        }
+        else
+        {
+            RC522_MOSI(0);
+        }
+        RC522_DELAY();
+        RC522_SCK(1);
+        RC522_DELAY();
+        ucAddr <<= 1;
+        RC522_SCK(0);
+        RC522_DELAY();
+    }
+
+    for(i=8; i>0; i--)
+    {
+        RC522_SCK(1);
+        RC522_DELAY();
+        ucResult <<= 1;
+        ucResult|= RC522_MISO;
+        RC522_SCK(0);
+        RC522_DELAY();
+    }
+
+    RC522_SCK(1);
+    RC522_DELAY();
+    RC522_SDA(1);
+    RC522_DELAY();
+
+    return ucResult;
+}
+
+void write_rc522(uint8_t address, uint8_t value)
+{
+    uint8_t i, ucAddr;
+
+    RC522_SCK(0);
+    RC522_SDA(0);
+    ucAddr = ((address<<1)&0x7E);
+
+    for(i=8; i>0; i--)
+    {
+        if(ucAddr&0x80)
+        {
+            RC522_MOSI(1);
+        }
+        else
+        {
+            RC522_MOSI(0);
+        }
+        RC522_DELAY();
+        RC522_SCK(1);
+        RC522_DELAY();
+        ucAddr <<= 1;
+        RC522_SCK(0);
+        RC522_DELAY();
+    }
+
+    for(i=8; i>0; i--)
+    {
+        if(value&0x80)
+        {
+            RC522_MOSI(1);
+        }
+        else
+        {
+            RC522_MOSI(0);
+        }
+        RC522_DELAY();
+        RC522_SCK(1);
+        RC522_DELAY();
+        value <<= 1;
+        RC522_SCK(0);
+        RC522_DELAY();
+    }
+
+    RC522_SCK(1);
+    RC522_DELAY();
+    RC522_SDA(1);
+    RC522_DELAY();
+}
+
+uint8_t rc522_reset(void)
+{
+    //uint8_t i;
+    RC522_RST(1);
+    delay_us (1);
+    RC522_RST(0);
+    delay_us (1);
+    RC522_RST(1);
+    delay_us (1);
+
+    //MFRC522_RST_H;
+    write_rc522(CommandReg,0x0F); //soft reset
+    while(read_rc522(CommandReg) & 0x10); //wait chip start ok
+
+    delay_us (1);
+
+    write_rc522(ModeReg,0x3D);            //和Mifare卡通讯，CRC初始值0x6363
+    write_rc522(TReloadRegL,30);
+    write_rc522(TReloadRegH,0);
+    write_rc522(TModeReg,0x8D);
+    write_rc522(TPrescalerReg,0x3E);
+    write_rc522(TxAutoReg,0x40);
+    return MI_OK;
+}
+
+void set_bit_mask(uint8_t reg,uint8_t mask)
+{
+    uint8_t tmp = 0x0;
+    tmp = read_rc522(reg);
+    write_rc522(reg,tmp | mask);  // set bit mask
+}
+
+void clear_bit_mask(uint8_t reg,uint8_t mask)
+{
+    uint8_t tmp = 0x0;
+    tmp = read_rc522(reg);
+    write_rc522(reg, tmp & ~mask);  // clear bit mask
+}
+
+uint8_t rc522_to_card(uint8_t Command,
+                    uint8_t *pInData,
+                    uint8_t InLenByte,
+                    uint8_t *pOutData,
+                    uint32_t  *pOutLenBit)
+{
+    uint8_t status = MI_ERR;
+    uint8_t irqEn   = 0x00;
+    uint8_t waitFor = 0x00;
+    uint8_t lastBits;
+    uint8_t n;
+    uint32_t i;
+
+    switch (Command)
+    {
+    case PCD_AUTHENT:
+        irqEn   = 0x12;
+        waitFor = 0x10;
+        break;
+    case PCD_TRANSCEIVE:
+        irqEn   = 0x77;
+        waitFor = 0x30;
+        break;
+    default:
+        break;
+    }
+
+    write_rc522(ComIEnReg,irqEn|0x80);  //PCD_TRANSCEIVE模式 无命令改变
+    clear_bit_mask(ComIrqReg,0x80); //IRQ开漏输出
+    write_rc522(CommandReg,PCD_IDLE);  //取消当前命令
+    set_bit_mask(FIFOLevelReg,0x80);    //清除FIFO Flash 内ErrReg  BufferOvfl标志
+
+    for (i=0; i<InLenByte; i++)
+    {
+        write_rc522(FIFODataReg, pInData[i]);    //把数据存到FIFO
+    }
+    write_rc522(CommandReg, Command);   //发送FIFO内容
+
+
+    if (Command == PCD_TRANSCEIVE)
+    {
+        set_bit_mask(BitFramingReg,0x80);  //立即停止定时器
+    }
+
+    n = read_rc522(ComIrqReg);
+    i = 1500;//根据时钟频率调整，操作M1卡最大等待时间25ms
+    do
+    {
+        n = read_rc522(ComIrqReg);
+
+        i--;
+
+    }
+    while ((i!=0) && !(n&0x01) && !(n&waitFor));
+    clear_bit_mask(BitFramingReg,0x80);
+
+    if (i!=0)
+    {
+        if(!(read_rc522(ErrorReg)&0x1B))
+        {
+            status = MI_OK;
+            if (n & irqEn & 0x01)
+            {
+                status = MI_NOTAGERR;
+            }
+            if (Command == PCD_TRANSCEIVE)
+            {
+                n = read_rc522(FIFOLevelReg);
+                lastBits = read_rc522(ControlReg) & 0x07;
+                if (lastBits)
+                {
+                    *pOutLenBit = (n-1)*8 + lastBits;
+                }
+                else
+                {
+                    *pOutLenBit = n*8;
+                }
+                if (n == 0)
+                {
+                    n = 1;
+                }
+                if (n > MAXRLEN)
+                {
+                    n = MAXRLEN;
+                }
+                for (i=0; i<n; i++)
+                {
+                    pOutData[i] = read_rc522(FIFODataReg);
+                }
+            }
+        }
+        else
+        {
+            status = MI_ERR;
+        }
+
+    }
+
+
+    set_bit_mask(ControlReg,0x80);           // stop timer now
+    write_rc522(CommandReg,PCD_IDLE);
+    return status;
+}
+
+void rc522_antenna_on(void)
+{
+    uint8_t i;
+    i = read_rc522(TxControlReg);
+    if (!(i & 0x03))
+    {
+        set_bit_mask(TxControlReg, 0x03);
+    }
+}
+
+//关闭天线
+void rc522_antenna_off(void)
+{
+    clear_bit_mask(TxControlReg, 0x03);
+}
+
+void calulate_crc(uint8_t *pIndata,uint8_t len,uint8_t *pOutData)
+{
+    uint8_t i,n;
+    clear_bit_mask(DivIrqReg,0x04);
+    write_rc522(CommandReg,PCD_IDLE);
+    set_bit_mask(FIFOLevelReg,0x80);
+    for (i=0; i<len; i++)
+    {
+        write_rc522(FIFODataReg, *(pIndata+i));
+    }
+    write_rc522(CommandReg, PCD_CALCCRC);
+    i = 0xFF;
+    do
+    {
+        n = read_rc522(DivIrqReg);
+        i--;
+    }
+    while ((i!=0) && !(n&0x04));
+    pOutData[0] = read_rc522(CRCResultRegL);
+    pOutData[1] = read_rc522(CRCResultRegM);
+}
+
+uint8_t rc522_halt(void)
+{
+
+    uint32_t  unLen;
+    uint8_t ucComMF522Buf[MAXRLEN];
+    uint8_t status;
+    ucComMF522Buf[0] = PICC_HALT;
+    ucComMF522Buf[1] = 0;
+    calulate_crc(ucComMF522Buf,2,&ucComMF522Buf[2]);
+
+    status = rc522_to_card(PCD_TRANSCEIVE,ucComMF522Buf,4,ucComMF522Buf,&unLen);
+
+    return status;
+}
+
+uint8_t rc522_request(uint8_t req_code,uint8_t *pTagType)
+{
+    uint8_t status;
+    uint32_t  unLen;
+    uint8_t ucComMF522Buf[MAXRLEN];
+
+    clear_bit_mask(Status2Reg,0x08);
+    write_rc522(BitFramingReg,0x07);
+    set_bit_mask(TxControlReg,0x03);
+
+    ucComMF522Buf[0] = req_code;
+
+    status = rc522_to_card(PCD_TRANSCEIVE,ucComMF522Buf,1,ucComMF522Buf,&unLen);
+
+    if ((status == MI_OK) && (unLen == 0x10))
+    {
+        *pTagType     = ucComMF522Buf[0];
+        *(pTagType+1) = ucComMF522Buf[1];
+    }
+    else
+    {   status = MI_ERR;
+
+    }
+
+    return status;
+}
+
+uint8_t rc522_anticoll(uint8_t *pSnr)
+{
+    uint8_t status;
+    uint8_t i,snr_check=0;
+    uint32_t  unLen;
+    uint8_t ucComMF522Buf[MAXRLEN];
+
+
+    clear_bit_mask(Status2Reg,0x08);
+    write_rc522(BitFramingReg,0x00);
+    clear_bit_mask(CollReg,0x80);
+
+    ucComMF522Buf[0] = PICC_ANTICOLL1;
+    ucComMF522Buf[1] = 0x20;
+
+    status = rc522_to_card(PCD_TRANSCEIVE,ucComMF522Buf,2,ucComMF522Buf,&unLen);
+
+    if (status == MI_OK)
+    {
+        for (i=0; i<4; i++)
+        {
+            *(pSnr+i)  = ucComMF522Buf[i];
+            snr_check ^= ucComMF522Buf[i];
+
+        }
+        if (snr_check != ucComMF522Buf[i])
+        {
+            status = MI_ERR;
+        }
+    }
+
+    set_bit_mask(CollReg,0x80);
+    return status;
+}
+
+uint8_t rc522_select_tag(uint8_t *pSnr)
+{
+    uint8_t status;
+    uint8_t i;
+    uint32_t  unLen;
+    uint8_t ucComMF522Buf[MAXRLEN];
+
+    ucComMF522Buf[0] = PICC_ANTICOLL1;
+    ucComMF522Buf[1] = 0x70;
+    ucComMF522Buf[6] = 0;
+    for (i=0; i<4; i++)
+    {
+        ucComMF522Buf[i+2] = *(pSnr+i);
+        ucComMF522Buf[6]  ^= *(pSnr+i);
+    }
+    calulate_crc(ucComMF522Buf,7,&ucComMF522Buf[7]);
+
+    clear_bit_mask(Status2Reg,0x08);
+
+    status = rc522_to_card(PCD_TRANSCEIVE,ucComMF522Buf,9,ucComMF522Buf,&unLen);
+
+    if ((status == MI_OK) && (unLen == 0x18))
+    {
+        status = MI_OK;
+    }
+    else
+    {
+        status = MI_ERR;
+    }
+
+    return status;
+}
+
+uint8_t rc522_auth_state(uint8_t auth_mode,uint8_t addr,uint8_t *pKey,uint8_t *pSnr)
+{
+    uint8_t status;
+    uint32_t  unLen;
+    uint8_t i,ucComMF522Buf[MAXRLEN];
+
+    ucComMF522Buf[0] = auth_mode;
+    ucComMF522Buf[1] = addr;
+    for (i=0; i<6; i++)
+    {
+        ucComMF522Buf[i+2] = *(pKey+i);
+    }
+    for (i=0; i<6; i++)
+    {
+        ucComMF522Buf[i+8] = *(pSnr+i);
+    }
+//   memcpy(&ucComMF522Buf[2], pKey, 6);
+//   memcpy(&ucComMF522Buf[8], pSnr, 4);
+
+    status = rc522_to_card(PCD_AUTHENT,ucComMF522Buf,12,ucComMF522Buf,&unLen);
+    if ((status != MI_OK) || (!(read_rc522(Status2Reg) & 0x08)))
+    {
+        status = MI_ERR;
+    }
+
+    return status;
+}
+
+uint8_t rc522_read(uint8_t addr,uint8_t *pData)
+{
+    uint8_t status;
+    uint32_t  unLen;
+    uint8_t i,ucComMF522Buf[MAXRLEN];
+
+    ucComMF522Buf[0] = PICC_READ;
+    ucComMF522Buf[1] = addr;
+    calulate_crc(ucComMF522Buf,2,&ucComMF522Buf[2]);
+
+    status = rc522_to_card(PCD_TRANSCEIVE,ucComMF522Buf,4,ucComMF522Buf,&unLen);
+    if ((status == MI_OK) && (unLen == 0x90))
+//   {   memcpy(pData, ucComMF522Buf, 16);   }
+    {
+        for (i=0; i<16; i++)
+        {
+            *(pData+i) = ucComMF522Buf[i];
+        }
+    }
+    else
+    {
+        status = MI_ERR;
+    }
+
+    return status;
+}
+
+uint8_t rc522_write(uint8_t addr,uint8_t *pData)
+{
+    uint8_t status;
+    uint32_t  unLen;
+    uint8_t i,ucComMF522Buf[MAXRLEN];
+
+    ucComMF522Buf[0] = PICC_WRITE;
+    ucComMF522Buf[1] = addr;
+    calulate_crc(ucComMF522Buf,2,&ucComMF522Buf[2]);
+
+    status = rc522_to_card(PCD_TRANSCEIVE,ucComMF522Buf,4,ucComMF522Buf,&unLen);
+
+    if ((status != MI_OK) || (unLen != 4) || ((ucComMF522Buf[0] & 0x0F) != 0x0A))
+    {
+        status = MI_ERR;
+    }
+
+    if (status == MI_OK)
+    {
+        //memcpy(ucComMF522Buf, pData, 16);
+        for (i=0; i<16; i++)
+        {
+            ucComMF522Buf[i] = *(pData+i);
+        }
+        calulate_crc(ucComMF522Buf,16,&ucComMF522Buf[16]);
+
+        status = rc522_to_card(PCD_TRANSCEIVE,ucComMF522Buf,18,ucComMF522Buf,&unLen);
+        if ((status != MI_OK) || (unLen != 4) || ((ucComMF522Buf[0] & 0x0F) != 0x0A))
+        {
+            status = MI_ERR;
+        }
+    }
+
+    return status;
+}
+
+

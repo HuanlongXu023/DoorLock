@@ -1,0 +1,95 @@
+/**
+  ******************************************************************************                         
+  *    
+  * FileName   : open.c
+  * Version    : v1.0
+  * Author     : GuiYi
+  * Date       : 2025-02-06
+  * Description:
+  ******************************************************************************
+ */
+#include "./BSP/OPEN/open.h"
+#include "./BSP/24CXX/24cxx.h"
+#include "./BSP/TOUCH/touch.h"
+#include "./BSP/UI/ui.h"
+
+uint8_t password[6]={1,1,1,1,1,1};          /* 默认密码 */
+
+/* 获取24c02中的密码数据 
+ *
+ */
+void open_get_password(void)
+{
+    uint8_t *p = (uint8_t *)&password;
+
+    at24cxx_read(OPEN_SAVE_ADDR_BASE, p, 6);                 /* 读取6字节数据 */
+}
+
+/* 把密码数据保存到24c02 
+ *
+ */ 
+void open_save_password(void)
+{
+    uint8_t *p = (uint8_t *)&password;   /* 指向首地址 */
+
+    /* p指向password的地址 */
+    at24cxx_write(OPEN_SAVE_ADDR_BASE, p, 6);                /* 保存6个字节数据(密码) */
+}
+
+/* 获取按键按钮号 
+ *按键1到9为数字 1到9 ，按键10为 退格 ，按键11为数字 0 ，按键12为 确认 
+ *按键13为 显示密码 按键，按键14为 设置密码 按键
+ */
+uint8_t lcd_get_keynum(uint16_t x, uint16_t y)                      /* x,y为按键矩形坐标位置 */
+{
+    static uint8_t key_x=0;                                         /* 0,没有任何按键按下；1~14，1~14号按键按下 */
+    uint8_t key=0;
+    uint8_t i,j;
+    
+    tp_dev.scan(0);
+    
+    if (tp_dev.sta & TP_PRES_DOWN)                                  /* 触摸屏被按下 */
+    {
+        for (i = 0; i < 4; i++)
+        {
+            for (j = 0; j < 3; j++)
+            {
+                if (tp_dev.x[0] < (x + j * kbdxsize + kbdxsize) && 
+                    tp_dev.x[0] > (x + j * kbdxsize) && 
+                    tp_dev.y[0] < (y + i * kbdysize + kbdysize) && 
+                    tp_dev.y[0] > (y + i * kbdysize))
+                {
+                    key = i * 3 + j + 1;
+                    break;
+                }
+                if(j<2&&tp_dev.x[0] < (x + j*kbdxsize*3/2+kbdxsize*3/2) && 
+                    tp_dev.x[0] > (x+j*kbdxsize*3/2) && 
+                    tp_dev.y[0] < (y + 5 * kbdysize ) && 
+                    tp_dev.y[0] > (y + 4 * kbdysize))
+                {
+                    key=13+j;
+                    break;
+                }
+            }
+                        
+            if (key)
+            {
+                if (key_x == key)key = 0;
+                else
+                {
+                    key_status_ui(x, y, key_x - 1, 0);
+                    key_x = key;
+                    key_status_ui(x, y, key_x - 1, 1);
+                }
+
+                break;
+            }
+        }
+    }
+    else if (key_x)
+    {
+        key_status_ui(x, y, key_x - 1, 0);
+        key_x = 0;
+    }
+    return key;
+}

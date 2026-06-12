@@ -1,0 +1,31 @@
+/**
+  ******************************************************************************                            
+  *      
+  * FileName   : open.h
+  * Version    : v1.0
+  * Author     : GuiYi
+  * Date       : 2025-02-06
+  * Description:
+  ******************************************************************************
+ */
+
+
+#ifndef __OPEN_H
+#define __OPEN_H
+
+#include "./SYSTEM/sys/sys.h"
+
+#define OPEN_SAVE_ADDR_BASE   60
+
+extern uint8_t password[6];
+
+/* 获取24c02中的密码数据 */
+void open_get_password(void);
+
+/* 把密码数据保存到24c02 */
+void open_save_password(void);
+
+/* 获取按键按钮号 */
+uint8_t lcd_get_keynum(uint16_t x, uint16_t y);
+
+#endif
